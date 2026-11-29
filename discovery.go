@@ -33,7 +33,8 @@ func (v *Verifier) discoverIssuer(ctx context.Context, email string) (string, er
 	if err != nil {
 		return "", err
 	}
-	records, err := v.resolver.LookupTXT(ctx, "_email-verification."+domain)
+	// Use an absolute DNS name so search suffixes cannot supply a delegation.
+	records, err := v.resolver.LookupTXT(ctx, "_email-verification."+domain+".")
 	if err != nil {
 		return "", fmt.Errorf("%w: lookup TXT: %v", ErrIssuerDiscovery, err)
 	}
@@ -193,10 +194,10 @@ func issuerMatches(claimed string, discovered string) bool {
 
 func (metadata issuerMetadata) supportsAlgorithm(alg string) bool {
 	if len(metadata.SigningAlgValuesSupported) == 0 {
-		return alg == "EdDSA"
+		return ed25519Alias(alg) == "EdDSA"
 	}
 	for _, supported := range metadata.SigningAlgValuesSupported {
-		if supported == alg {
+		if ed25519Alias(supported) == ed25519Alias(alg) {
 			return true
 		}
 	}

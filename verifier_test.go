@@ -23,8 +23,20 @@ func (r fakeResolver) LookupTXT(_ context.Context, name string) ([]string, error
 }
 
 func TestFinishVerifiesEVPToken(t *testing.T) {
-	ctx := context.Background()
+	testFinishVerifiesEVPToken(t, "issuer-key", "EdDSA")
+}
+
+func TestFinishVerifiesChrome156WithGmailKeySet(t *testing.T) {
+	testFinishVerifiesEVPToken(t, "", "Ed25519")
+}
+
+func testFinishVerifiesEVPToken(t *testing.T, kid string, holderAlg string) {
+	t.Helper()
 	now := time.Now().UTC().Round(time.Second)
+	unrelatedPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate unrelated issuer key: %v", err)
+	}
 	issuerPub, issuerPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("generate issuer key: %v", err)
@@ -39,7 +51,7 @@ func TestFinishVerifiesEVPToken(t *testing.T) {
 				SigningAlgValuesSupported: []string{"EdDSA"},
 			})
 		case "/jwks":
-			writeJSON(t, w, keySet{Keys: []jwk{ed25519JWK("issuer-key", issuerPub)}})
+			writeJSON(t, w, keySet{Keys: []jwk{ed25519JWK("", unrelatedPub), ed25519JWK(kid, issuerPub)}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -48,7 +60,7 @@ func TestFinishVerifiesEVPToken(t *testing.T) {
 
 	verifier, err := New(Config{
 		Origins:   []string{"https://rp.example"},
-		Resolver:  fakeResolver{"_email-verification.example.com": {"iss=" + server.URL}},
+		Resolver:  fakeResolver{"_email-verification.example.com.": {"iss=" + server.URL}},
 		AllowHTTP: true,
 		Clock:     func() time.Time { return now },
 	})
@@ -65,11 +77,12 @@ func TestFinishVerifiesEVPToken(t *testing.T) {
 		Audience:     "https://rp.example",
 		Nonce:        begin.Nonce,
 		IssuedAt:     now,
-		IssuerKeyID:  "issuer-key",
+		IssuerKeyID:  kid,
 		IssuerSigner: issuerPriv,
+		HolderAlg:    holderAlg,
 	})
 
-	result, err := verifier.Finish(ctx, FinishOptions{
+	result, err := verifier.Finish(t.Context(), FinishOptions{
 		Email:   "USER@example.com",
 		Token:   token,
 		Session: begin.Session,
@@ -155,7 +168,7 @@ func testVerifierAndToken(t *testing.T, nonceOverride string) (*Verifier, *Begin
 	t.Cleanup(server.Close)
 	verifier, err := New(Config{
 		Origins:   []string{"https://rp.example"},
-		Resolver:  fakeResolver{"_email-verification.example.com": {"iss=" + server.URL}},
+		Resolver:  fakeResolver{"_email-verification.example.com.": {"iss=" + server.URL}},
 		AllowHTTP: true,
 		Clock:     func() time.Time { return now },
 	})
@@ -190,6 +203,7 @@ type signedEVPTokenInput struct {
 	IssuedAt     time.Time
 	IssuerKeyID  string
 	IssuerSigner ed25519.PrivateKey
+	HolderAlg    string
 }
 
 func signedEVPToken(t *testing.T, input signedEVPTokenInput) string {
@@ -198,6 +212,10 @@ func signedEVPToken(t *testing.T, input signedEVPTokenInput) string {
 	if err != nil {
 		t.Fatalf("generate holder key: %v", err)
 	}
+	holderJWK := ed25519JWK("", holderPub)
+	if input.HolderAlg != "" {
+		holderJWK.Alg = input.HolderAlg
+	}
 	evtClaims := jwt.MapClaims{
 		"iss":            input.Issuer,
 		"iat":            input.IssuedAt.Unix(),
@@ -205,11 +223,13 @@ func signedEVPToken(t *testing.T, input signedEVPTokenInput) string {
 		"email":          input.Email,
 		"email_verified": true,
 		"cnf": map[string]any{
-			"jwk": ed25519JWK("", holderPub),
+			"jwk": holderJWK,
 		},
 	}
 	evtToken := jwt.NewWithClaims(jwt.SigningMethodEdDSA, evtClaims)
-	evtToken.Header["kid"] = input.IssuerKeyID
+	if input.IssuerKeyID != "" {
+		evtToken.Header["kid"] = input.IssuerKeyID
+	}
 	evtToken.Header["typ"] = "evt+jwt"
 	evtRaw, err := evtToken.SignedString(input.IssuerSigner)
 	if err != nil {
@@ -224,6 +244,9 @@ func signedEVPToken(t *testing.T, input signedEVPTokenInput) string {
 		"sd_hash": base64.RawURLEncoding.EncodeToString(sum[:]),
 	}
 	kbToken := jwt.NewWithClaims(jwt.SigningMethodEdDSA, kbClaims)
+	if input.HolderAlg != "" {
+		kbToken.Header["alg"] = input.HolderAlg
+	}
 	kbToken.Header["typ"] = "kb+jwt"
 	kbRaw, err := kbToken.SignedString(holderPriv)
 	if err != nil {

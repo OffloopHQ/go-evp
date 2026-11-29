@@ -82,7 +82,7 @@ func New(config Config) (*Verifier, error) {
 	}
 	algorithms := config.AllowedAlgorithms
 	if len(algorithms) == 0 {
-		algorithms = []string{"EdDSA", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512"}
+		algorithms = []string{"EdDSA", "Ed25519", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512"}
 	}
 	allowed := make(map[string]struct{}, len(algorithms))
 	for _, alg := range algorithms {

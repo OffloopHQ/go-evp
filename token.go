@@ -111,16 +111,8 @@ func (v *Verifier) verifyToken(ctx context.Context, opts verifyTokenOptions) (*R
 	if err != nil {
 		return nil, err
 	}
-	verifiedEVT, err := v.parseSignedJWT(evtRaw, keys, evtHeader.Kid)
-	if err != nil {
+	if err := verifyJWT(evtRaw, evtHeader.Alg, evtUnverified, keys.verificationKeys(evtHeader.Kid, evtHeader.Alg)); err != nil {
 		return nil, err
-	}
-	evt, err = evtClaimsFromMap(verifiedEVT, opts.now, v.clockSkew, v.maxTokenAge)
-	if err != nil {
-		return nil, err
-	}
-	if !strings.EqualFold(evt.Email, opts.email) {
-		return nil, ErrEmailMismatch
 	}
 
 	kbHeader, kbUnverified, err := decodeJWT(kbRaw)
@@ -150,7 +142,7 @@ func (v *Verifier) verifyToken(ctx context.Context, opts verifyTokenOptions) (*R
 	if err != nil {
 		return nil, err
 	}
-	if _, err := v.parseJWTWithKey(kbRaw, cnfKey); err != nil {
+	if err := verifyJWT(kbRaw, kbHeader.Alg, kbUnverified, jwt.VerificationKeySet{Keys: []jwt.VerificationKey{cnfKey}}); err != nil {
 		return nil, err
 	}
 	return &Result{
@@ -200,47 +192,45 @@ func decodeJWT(raw string) (tokenHeader, jwt.MapClaims, error) {
 	return header, claims, nil
 }
 
-func (v *Verifier) parseSignedJWT(raw string, keys keySet, kid string) (jwt.MapClaims, error) {
-	claims := jwt.MapClaims{}
-	_, err := jwt.ParseWithClaims(raw, claims, func(token *jwt.Token) (any, error) {
-		alg, ok := token.Header["alg"].(string)
-		if !ok || !v.algorithmAllowed(alg) {
-			return nil, fmt.Errorf("%w: disallowed alg", ErrInvalidToken)
-		}
-		return keys.key(kid, alg)
-	}, jwt.WithValidMethods(v.allowedAlgorithmList()))
-	if err != nil {
-		return nil, fmt.Errorf("%w: verify JWT: %v", ErrInvalidToken, err)
+func ed25519Alias(alg string) string {
+	if alg == "Ed25519" {
+		return "EdDSA"
 	}
-	return claims, nil
+	return alg
 }
 
-func (v *Verifier) parseJWTWithKey(raw string, key any) (jwt.MapClaims, error) {
-	claims := jwt.MapClaims{}
-	_, err := jwt.ParseWithClaims(raw, claims, func(token *jwt.Token) (any, error) {
-		alg, ok := token.Header["alg"].(string)
-		if !ok || !v.algorithmAllowed(alg) {
-			return nil, fmt.Errorf("%w: disallowed alg", ErrInvalidToken)
+func verifyJWT(raw string, alg string, claims jwt.MapClaims, keys jwt.VerificationKeySet) error {
+	if alg != "Ed25519" {
+		_, err := jwt.ParseWithClaims(raw, jwt.MapClaims{}, func(*jwt.Token) (any, error) {
+			return keys, nil
+		}, jwt.WithValidMethods([]string{alg}))
+		if err != nil {
+			return fmt.Errorf("%w: verify JWT: %v", ErrInvalidToken, err)
 		}
-		return key, nil
-	}, jwt.WithValidMethods(v.allowedAlgorithmList()))
-	if err != nil {
-		return nil, fmt.Errorf("%w: verify JWT: %v", ErrInvalidToken, err)
+		return nil
 	}
-	return claims, nil
+
+	// Verify the original compact JWS bytes without changing the application's
+	// global JWT signing-method registry.
+	signatureStart := strings.LastIndexByte(raw, '.')
+	signature, err := base64.RawURLEncoding.DecodeString(raw[signatureStart+1:])
+	if err != nil {
+		return fmt.Errorf("%w: decode JWT signature", ErrInvalidToken)
+	}
+	for _, key := range keys.Keys {
+		if jwt.SigningMethodEdDSA.Verify(raw[:signatureStart], signature, key) == nil {
+			if err := jwt.NewValidator().Validate(claims); err != nil {
+				return fmt.Errorf("%w: verify JWT claims: %v", ErrInvalidToken, err)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: verify JWT signature", ErrInvalidToken)
 }
 
 func (v *Verifier) algorithmAllowed(alg string) bool {
 	_, ok := v.allowedAlgorithms[alg]
 	return ok
-}
-
-func (v *Verifier) allowedAlgorithmList() []string {
-	out := make([]string, 0, len(v.allowedAlgorithms))
-	for alg := range v.allowedAlgorithms {
-		out = append(out, alg)
-	}
-	return out
 }
 
 func evtClaimsFromMap(claims jwt.MapClaims, now time.Time, skew time.Duration, maxAge time.Duration) (evtClaims, error) {
