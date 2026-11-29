@@ -8,6 +8,8 @@ import (
 	"encoding/base64"
 	"fmt"
 	"math/big"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 type keySet struct {
@@ -26,17 +28,24 @@ type jwk struct {
 	E   string `json:"e,omitempty"`
 }
 
-func (s keySet) key(kid string, alg string) (any, error) {
+func (s keySet) verificationKeys(kid string, alg string) jwt.VerificationKeySet {
+	var keys jwt.VerificationKeySet
 	for _, key := range s.Keys {
-		if kid != "" && key.Kid != "" && key.Kid != kid {
+		if kid != "" && key.Kid != kid {
 			continue
 		}
-		if key.Alg != "" && key.Alg != alg {
+		if key.Use != "" && key.Use != "sig" {
 			continue
 		}
-		return key.publicKey()
+		if key.Alg != "" && ed25519Alias(key.Alg) != ed25519Alias(alg) {
+			continue
+		}
+		publicKey, err := key.publicKey()
+		if err == nil {
+			keys.Keys = append(keys.Keys, publicKey)
+		}
 	}
-	return nil, fmt.Errorf("%w: signing key not found", ErrInvalidToken)
+	return keys
 }
 
 func (k jwk) publicKey() (any, error) {

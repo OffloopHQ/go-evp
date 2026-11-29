@@ -77,6 +77,12 @@ application session, password, passkey, invite gate, or account-linking policy.
 Applications should treat success as "this email address was verified" and then
 apply their own account and session rules.
 
+When verifying user-submitted email addresses, supply an HTTP client that
+restricts requests and redirects to public HTTPS endpoints and validates the
+address at dial time. Set a deadline on the context passed to `Finish` to
+bound DNS, metadata, and signing-key lookup together. Custom TXT resolvers
+receive absolute DNS names.
+
 ## References
 
 - [Email Verification API](https://wicg.github.io/email-verification/)
